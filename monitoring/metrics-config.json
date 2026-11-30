@@ -1,0 +1,23 @@
+{
+  "ec2": {
+    "namespace": "AWS/EC2",
+    "metrics": ["CPUUtilization", "NetworkIn", "NetworkOut"],
+    "periodSeconds": 300,
+    "stat": "Average"
+  },
+  "alb": {
+    "namespace": "AWS/ApplicationELB",
+    "metrics": [
+      { "name": "RequestCount", "stat": "Sum" },
+      { "name": "TargetResponseTime", "stat": "Average" },
+      { "name": "HealthyHostCount", "stat": "Minimum" },
+      { "name": "UnHealthyHostCount", "stat": "Maximum" }
+    ],
+    "periodSeconds": 60
+  },
+  "alarms": {
+    "highCpuThreshold": 70,
+    "lowCpuThreshold": 30,
+    "unhealthyHostThreshold": 1
+  }
+}

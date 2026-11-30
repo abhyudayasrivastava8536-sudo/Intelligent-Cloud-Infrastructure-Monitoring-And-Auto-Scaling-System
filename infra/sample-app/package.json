@@ -1,0 +1,9 @@
+{
+  "name": "ec2-target-app",
+  "version": "1.0.0",
+  "description": "Lightweight HTTP target service deployed on EC2 behind AWS Application Load Balancer",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}
