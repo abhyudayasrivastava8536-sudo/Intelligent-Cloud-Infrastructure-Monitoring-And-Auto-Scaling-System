@@ -57,6 +57,18 @@ endpoint("metrics", awsData.getMetrics, mockData.getMetrics);
 endpoint("scaling-events", awsData.getScalingEvents, mockData.getScalingEvents);
 endpoint("alerts", awsData.getAlerts, mockData.getAlerts);
 
+app.get("/api/rules", (_request, response) => {
+  response.json(mockData.getRules());
+});
+
+app.post("/api/rules", (request, response) => {
+  response.json(mockData.updateRules(request.body || {}));
+});
+
+app.post("/api/simulate", (request, response) => {
+  response.json(mockData.setHighTraffic(request.body?.highTraffic));
+});
+
 app.use((error, _request, response, _next) => {
   console.error("API request failed.", error);
   response.status(error.statusCode || 500).json({
