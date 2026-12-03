@@ -1,484 +1,368 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  Cloud,
   Cpu,
-  DollarSign,
-  Flame,
-  HardDrive,
-  Pause,
-  Play,
+  HeartPulse,
+  Loader2,
   RefreshCw,
   Server,
-  Sliders,
-  TrendingUp,
 } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  Line,
-  LineChart,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
-import {
-  fetchDashboardData,
-  saveScalingRules,
-  toggleTrafficSimulation,
-} from "./services/api";
+import CpuUtilizationChart from "./components/CpuUtilizationChart";
+import InstancesPanel from "./components/InstancesPanel";
+import MetricCard from "./components/MetricCard";
+import PhaseTwoRoadmap from "./components/PhaseTwoRoadmap";
+import { API_BASE_URL, fetchMonitoringSnapshot } from "./services/api";
+
+const REFRESH_INTERVAL_MS = 15_000;
+
+function deriveSystemHealth({ instances, metrics, health, errors }) {
+  if (!instances && !metrics) {
+    return {
+      label: "Offline",
+      detail: "Monitoring API unreachable",
+      tone: "danger",
+    };
+  }
+
+  if (instances && (instances.unhealthy ?? 0) > 0) {
+    return {
+      label: "Degraded",
+      detail: `${instances.unhealthy} unhealthy server${instances.unhealthy > 1 ? "s" : ""}`,
+      tone: "danger",
+    };
+  }
+
+  if (health?.status && health.status !== "ok") {
+    return {
+      label: "Degraded",
+      detail: `API status: ${health.status}`,
+      tone: "warning",
+    };
+  }
+
+  if (instances && (instances.total ?? 0) === 0) {
+    return {
+      label: "No Servers",
+      detail: "0 active instances reported",
+      tone: "warning",
+    };
+  }
+
+  if (instances && instances.healthy === instances.total) {
+    return {
+      label: "Healthy",
+      detail: `All ${instances.total} servers operational`,
+      tone: "success",
+    };
+  }
+
+  if (errors.instances) {
+    return {
+      label: "Partial",
+      detail: "Instance status unavailable",
+      tone: "warning",
+    };
+  }
+
+  return {
+    label: "Operational",
+    detail: "Monitoring active",
+    tone: "success",
+  };
+}
+
+function getCpuTone(cpuValue) {
+  if (typeof cpuValue !== "number" || !Number.isFinite(cpuValue)) {
+    return "info";
+  }
+  if (cpuValue >= 80) return "danger";
+  if (cpuValue >= 65) return "warning";
+  return "info";
+}
 
 export default function App() {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
+  const [snapshot, setSnapshot] = useState({
+    metrics: null,
+    instances: null,
+    health: null,
+    errors: {},
+  });
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [isRefreshing, setIsRefreshing] = useState(false);
   const [lastUpdated, setLastUpdated] = useState(null);
-  const [autoRefresh, setAutoRefresh] = useState(true);
-  const [ruleForm, setRuleForm] = useState(null);
-  const [savingRules, setSavingRules] = useState(false);
 
-  async function loadData() {
-    try {
-      setError("");
-      const result = await fetchDashboardData();
-      setData(result);
-      setRuleForm((prev) => prev || result.rules);
+  const applySnapshot = useCallback((next, { preservePrevious }) => {
+    const hasAnyCoreData = Boolean(next.metrics || next.instances);
+
+    setSnapshot((prev) => ({
+      metrics: next.metrics ?? (preservePrevious ? prev.metrics : null),
+      instances: next.instances ?? (preservePrevious ? prev.instances : null),
+      health: next.health ?? (preservePrevious ? prev.health : null),
+      errors: next.errors,
+    }));
+
+    if (hasAnyCoreData) {
       setLastUpdated(new Date().toLocaleTimeString());
-    } catch (err) {
-      setError(err.message || "Failed to connect to monitoring API.");
-    } finally {
-      setLoading(false);
     }
-  }
-
-  useEffect(() => {
-    loadData();
   }, []);
 
-  useEffect(() => {
-    if (!autoRefresh) return;
-    const interval = setInterval(loadData, 3000);
-    return () => clearInterval(interval);
-  }, [autoRefresh]);
-
-  async function handleToggleTraffic() {
-    if (!data) return;
-    await toggleTrafficSimulation(!data.metrics.highTraffic);
-    loadData();
-  }
-
-  async function handleSaveRules(e) {
-    e.preventDefault();
-    setSavingRules(true);
+  const handleManualRefresh = useCallback(async () => {
+    setIsRefreshing(true);
     try {
-      const updated = await saveScalingRules(ruleForm);
-      setRuleForm(updated);
-      await loadData();
+      const next = await fetchMonitoringSnapshot();
+      applySnapshot(next, { preservePrevious: true });
     } finally {
-      setSavingRules(false);
+      setIsRefreshing(false);
     }
-  }
+  }, [applySnapshot]);
 
-  if (loading) {
+  useEffect(() => {
+    let active = true;
+
+    fetchMonitoringSnapshot().then((next) => {
+      if (!active) return;
+      applySnapshot(next, { preservePrevious: false });
+      setInitialLoading(false);
+    });
+
+    const intervalId = setInterval(() => {
+      fetchMonitoringSnapshot().then((next) => {
+        if (!active) return;
+        applySnapshot(next, { preservePrevious: true });
+      });
+    }, REFRESH_INTERVAL_MS);
+
+    return () => {
+      active = false;
+      clearInterval(intervalId);
+    };
+  }, [applySnapshot]);
+
+  const { metrics, instances, health, errors } = snapshot;
+
+  const hasCoreData = Boolean(metrics || instances);
+  const coreErrorMessages = [errors.metrics, errors.instances].filter(Boolean);
+
+  const activeServersValue = instances
+    ? `${instances.healthy ?? instances.total ?? 0} / ${instances.total ?? 0}`
+    : "—";
+  const activeServersSub = instances
+    ? `${instances.healthy ?? 0} healthy • ${instances.unhealthy ?? 0} unhealthy`
+    : "Instance data unavailable";
+
+  const hasCpu =
+    typeof metrics?.currentCpu === "number" &&
+    Number.isFinite(metrics.currentCpu);
+  const currentCpuValue = hasCpu ? `${metrics.currentCpu.toFixed(1)}%` : "—";
+  const currentCpuSub =
+    metrics?.avgResponseTimeMs != null
+      ? `Avg response: ${metrics.avgResponseTimeMs} ms`
+      : hasCpu
+        ? "Current CPU utilization"
+        : "CPU metric unavailable";
+
+  const hasRequests =
+    typeof metrics?.totalRequests === "number" &&
+    Number.isFinite(metrics.totalRequests);
+  const requestCountValue = hasRequests
+    ? metrics.totalRequests.toLocaleString()
+    : "—";
+  const requestCountSub = hasRequests
+    ? "Cumulative ALB requests"
+    : "Request metric unavailable";
+
+  const systemHealth = deriveSystemHealth({
+    instances,
+    metrics,
+    health,
+    errors,
+  });
+
+  if (initialLoading) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center">
-        <p className="text-lg">Loading cloud infrastructure metrics...</p>
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <Loader2 className="w-8 h-8 text-sky-400 animate-spin" />
+          <p className="text-sm font-medium text-slate-200">
+            Loading cloud infrastructure metrics...
+          </p>
+          <p className="text-xs text-slate-500">
+            Connecting to {API_BASE_URL}
+          </p>
+        </div>
       </div>
     );
   }
 
-  if (error || !data) {
+  if (!hasCoreData && coreErrorMessages.length > 0) {
     return (
-      <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col items-center justify-center gap-4 p-6">
-        <AlertTriangle className="w-10 h-10 text-red-400" />
-        <p className="text-red-300">{error || "No data available."}</p>
-        <button
-          onClick={loadData}
-          className="px-4 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-medium"
-        >
-          Retry
-        </button>
-      </div>
-    );
-  }
-
-  const { health, instances, metrics, scalingEvents, alerts } = data;
-  const activeAlarms = alerts.filter((a) => a.state === "ALARM");
-
-  return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6">
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header */}
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight">
-              Intelligent Cloud Infrastructure Monitoring
+      <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-2xl border border-rose-500/30 bg-slate-900/90 p-6 text-center space-y-4">
+          <div className="w-11 h-11 rounded-xl bg-rose-500/10 border border-rose-500/25 flex items-center justify-center text-rose-400 mx-auto">
+            <AlertTriangle className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-lg font-semibold text-slate-100">
+              Monitoring API Unavailable
             </h1>
-            <p className="text-sm text-slate-400">
-              Mode:{" "}
-              <span className="uppercase font-semibold text-blue-400">
-                {health.mode}
-              </span>{" "}
-              • Last updated: {lastUpdated}
+            <p className="text-xs text-slate-400">
+              Could not load metrics or instance data from{" "}
+              <code className="text-slate-300">{API_BASE_URL}</code>.
+            </p>
+            <p className="text-xs text-rose-300 pt-1">
+              {coreErrorMessages[0]}
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => void handleManualRefresh()}
+            disabled={isRefreshing}
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-60 px-4 py-2 text-sm font-semibold text-slate-950 transition cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-4 h-4 ${isRefreshing ? "animate-spin" : ""}`}
+            />
+            {isRefreshing ? "Retrying..." : "Retry Connection"}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
-          <div className="flex flex-wrap items-center gap-3">
-            {health.mode === "mock" && (
-              <button
-                onClick={handleToggleTraffic}
-                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition ${
-                  metrics.highTraffic
-                    ? "bg-red-600 hover:bg-red-500 text-white"
-                    : "bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40"
-                }`}
-              >
-                <Flame className="w-4 h-4" />
-                {metrics.highTraffic ? "Stop High Traffic" : "Simulate High Traffic"}
-              </button>
-            )}
+  return (
+    <div className="min-h-screen bg-slate-950 text-slate-100">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+        {/* Header */}
+        <header className="flex flex-col md:flex-row md:items-center md:justify-between gap-4 border-b border-slate-800/80 pb-5">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-sky-500/10 border border-sky-500/25 flex items-center justify-center text-sky-400 shrink-0 mt-0.5">
+              <Cloud className="w-5 h-5" />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-slate-50">
+                Intelligent Cloud Infrastructure Monitoring &amp; Auto-Scaling System
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-xs text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Auto-refresh every 15s
+                </span>
+                {health?.mode && (
+                  <>
+                    <span className="text-slate-600">•</span>
+                    <span>
+                      Mode:{" "}
+                      <span className="uppercase font-semibold text-sky-400">
+                        {health.mode}
+                      </span>
+                    </span>
+                  </>
+                )}
+                {lastUpdated && (
+                  <>
+                    <span className="text-slate-600">•</span>
+                    <span>Last updated: {lastUpdated}</span>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
 
+          <div className="flex items-center gap-2.5 self-start md:self-auto">
             <button
-              onClick={() => setAutoRefresh((prev) => !prev)}
-              className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm border border-slate-700"
+              type="button"
+              onClick={() => void handleManualRefresh()}
+              disabled={isRefreshing}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-700/90 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 px-3.5 py-2 text-xs sm:text-sm font-medium text-slate-200 transition cursor-pointer"
             >
-              {autoRefresh ? (
-                <>
-                  <Pause className="w-4 h-4 text-emerald-400" /> Live (3s)
-                </>
-              ) : (
-                <>
-                  <Play className="w-4 h-4 text-slate-400" /> Paused
-                </>
-              )}
-            </button>
-
-            <button
-              onClick={loadData}
-              className="flex items-center gap-2 px-3 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-sm border border-slate-700"
-            >
-              <RefreshCw className="w-4 h-4" />
-              Refresh
+              <RefreshCw
+                className={`w-4 h-4 text-sky-400 ${isRefreshing ? "animate-spin" : ""}`}
+              />
+              {isRefreshing ? "Refreshing..." : "Refresh"}
             </button>
           </div>
         </header>
 
-        {/* Active Alarm Banner */}
-        {activeAlarms.length > 0 && (
-          <div className="bg-red-500/15 border border-red-500/40 rounded-xl p-4 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <AlertTriangle className="w-5 h-5 text-red-400 shrink-0" />
-              <p className="text-sm text-red-200">
-                <span className="font-semibold">Active Alarm:</span>{" "}
-                {activeAlarms.map((a) => `${a.alarmName} (${a.threshold})`).join(", ")} — Auto-scaling policy engaged.
-              </p>
+        {/* Partial / Refresh Error Banner */}
+        {coreErrorMessages.length > 0 && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 text-xs sm:text-sm text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>
+                Partial API error: {coreErrorMessages.join(" | ")}
+              </span>
             </div>
-            <span className="text-xs font-bold uppercase px-2.5 py-1 rounded bg-red-500/30 text-red-200">
-              ALARM
-            </span>
+            <button
+              type="button"
+              onClick={() => void handleManualRefresh()}
+              className="text-xs font-semibold text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+            >
+              Retry
+            </button>
           </div>
         )}
 
-        {/* Summary Cards */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          <StatCard
-            icon={<Server className="w-5 h-5 text-emerald-400" />}
-            label="Active Instances"
-            value={`${instances.healthy} / ${instances.total}`}
-            sub={`${instances.unhealthy} unhealthy`}
+        {/* 4 Core Metric Cards */}
+        <section
+          aria-label="Key infrastructure metrics"
+          className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
+        >
+          <MetricCard
+            title="Active Servers"
+            value={activeServersValue}
+            subtitle={activeServersSub}
+            icon={<Server className="w-5 h-5" />}
+            tone={instances ? "success" : "warning"}
           />
-          <StatCard
-            icon={<Cpu className="w-5 h-5 text-blue-400" />}
-            label="Current CPU"
-            value={`${metrics.currentCpu}%`}
-            sub={`Latency: ${metrics.avgResponseTimeMs} ms`}
+          <MetricCard
+            title="Current CPU %"
+            value={currentCpuValue}
+            subtitle={currentCpuSub}
+            icon={<Cpu className="w-5 h-5" />}
+            tone={getCpuTone(metrics?.currentCpu)}
+            progress={hasCpu ? metrics.currentCpu : null}
           />
-          <StatCard
-            icon={<HardDrive className="w-5 h-5 text-cyan-400" />}
-            label="Memory Usage"
-            value={`${metrics.currentMemory ?? 0}%`}
-            sub={`Network: ${metrics.currentNetworkMbps ?? 0} MB/s`}
+          <MetricCard
+            title="Request Count"
+            value={requestCountValue}
+            subtitle={requestCountSub}
+            icon={<Activity className="w-5 h-5" />}
+            tone="info"
           />
-          <StatCard
-            icon={<Activity className="w-5 h-5 text-purple-400" />}
-            label="Total Requests"
-            value={metrics.totalRequests.toLocaleString()}
-            sub="ALB Request Count"
-          />
-          <StatCard
-            icon={<DollarSign className="w-5 h-5 text-amber-400" />}
-            label="Est. Cost Saved"
-            value={metrics.cost ? `$${metrics.cost.savedMonthly}/mo` : "—"}
-            sub={
-              metrics.cost
-                ? `${metrics.cost.savingsPercent}% saved vs peak`
-                : "Auto-scaling efficiency"
-            }
+          <MetricCard
+            title="System Health"
+            value={systemHealth.label}
+            subtitle={systemHealth.detail}
+            icon={<HeartPulse className="w-5 h-5" />}
+            tone={systemHealth.tone}
           />
         </section>
 
-        {/* Charts */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <ChartCard title="CPU & Memory Utilization (%)">
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart
-                data={metrics.cpu.map((point, idx) => ({
-                  time: point.time,
-                  cpu: point.value,
-                  memory: metrics.memory?.[idx]?.value ?? 0,
-                }))}
-              >
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="time" stroke="#94a3b8" fontSize={12} />
-                <YAxis stroke="#94a3b8" unit="%" domain={[0, 100]} />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#0f172a",
-                    borderColor: "#334155",
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="cpu"
-                  name="CPU %"
-                  stroke="#38bdf8"
-                  fill="#38bdf8"
-                  fillOpacity={0.18}
-                  strokeWidth={2}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="memory"
-                  name="Memory %"
-                  stroke="#22d3ee"
-                  fill="#22d3ee"
-                  fillOpacity={0.1}
-                  strokeWidth={2}
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-
-          <ChartCard title="Incoming Requests (ALB)">
-            <ResponsiveContainer width="100%" height={260}>
-              <LineChart data={metrics.requests}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                <XAxis dataKey="time" stroke="#94a3b8" fontSize={12} />
-                <YAxis stroke="#94a3b8" />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: "#0f172a",
-                    borderColor: "#334155",
-                  }}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="value"
-                  name="Requests"
-                  stroke="#a855f7"
-                  strokeWidth={2}
-                  dot={{ r: 3 }}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        </section>
-
-        {/* Instances, Alerts & Scaling Rules */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-            <h2 className="text-lg font-semibold mb-4">EC2 Instances</h2>
-            <div className="space-y-3">
-              {instances.instances.map((inst) => (
-                <div
-                  key={inst.id}
-                  className="flex items-center justify-between bg-slate-950/60 border border-slate-800 rounded-lg p-3"
-                >
-                  <div>
-                    <p className="font-medium">{inst.name}</p>
-                    <p className="text-xs text-slate-400">
-                      {inst.id} • {inst.az}
-                    </p>
-                  </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                      inst.status === "healthy"
-                        ? "bg-emerald-500/15 text-emerald-400"
-                        : "bg-red-500/15 text-red-400"
-                    }`}
-                  >
-                    {inst.status}
-                  </span>
-                </div>
-              ))}
-            </div>
+        {/* CPU Line Chart + Instance List */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <div className="lg:col-span-2">
+            <CpuUtilizationChart
+              cpuSeries={metrics?.cpu}
+              currentCpu={metrics?.currentCpu}
+              unavailableMessage={errors.metrics}
+            />
           </div>
-
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-            <h2 className="text-lg font-semibold mb-4">CloudWatch Alerts</h2>
-            <div className="space-y-3">
-              {alerts.map((alert) => (
-                <div
-                  key={alert.alarmName}
-                  className="flex items-center justify-between bg-slate-950/60 border border-slate-800 rounded-lg p-3"
-                >
-                  <div>
-                    <p className="font-medium">{alert.alarmName}</p>
-                    <p className="text-xs text-slate-400">
-                      Threshold: {alert.threshold}
-                    </p>
-                  </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                      alert.state === "OK"
-                        ? "bg-emerald-500/15 text-emerald-400"
-                        : "bg-red-500/15 text-red-400"
-                    }`}
-                  >
-                    {alert.state}
-                  </span>
-                </div>
-              ))}
-            </div>
+          <div>
+            <InstancesPanel
+              instancesData={instances}
+              unavailableMessage={errors.instances}
+            />
           </div>
+        </div>
 
-          {/* Live Auto-Scaling Rules */}
-          {ruleForm && (
-            <form
-              onSubmit={handleSaveRules}
-              className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-3"
-            >
-              <div className="flex items-center gap-2 mb-2">
-                <Sliders className="w-4 h-4 text-blue-400" />
-                <h2 className="text-lg font-semibold">Auto-Scaling Rules</h2>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <label className="space-y-1">
-                  <span className="text-xs text-slate-400">Scale Out CPU (%)</span>
-                  <input
-                    type="number"
-                    value={ruleForm.scaleOutCpu}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, scaleOutCpu: e.target.value })
-                    }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-xs text-slate-400">Scale In CPU (%)</span>
-                  <input
-                    type="number"
-                    value={ruleForm.scaleInCpu}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, scaleInCpu: e.target.value })
-                    }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-xs text-slate-400">Min Instances</span>
-                  <input
-                    type="number"
-                    value={ruleForm.minInstances}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, minInstances: e.target.value })
-                    }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="text-xs text-slate-400">Max Instances</span>
-                  <input
-                    type="number"
-                    value={ruleForm.maxInstances}
-                    onChange={(e) =>
-                      setRuleForm({ ...ruleForm, maxInstances: e.target.value })
-                    }
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5"
-                  />
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                disabled={savingRules}
-                className="w-full mt-2 py-2 bg-blue-600 hover:bg-blue-500 rounded-lg text-sm font-semibold disabled:opacity-50"
-              >
-                {savingRules ? "Updating..." : "Apply Rules"}
-              </button>
-            </form>
-          )}
-        </section>
-
-        {/* Scaling Events */}
-        <section className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-          <div className="flex items-center gap-2 mb-4">
-            <TrendingUp className="w-5 h-5 text-blue-400" />
-            <h2 className="text-lg font-semibold">Auto-Scaling Activity Log</h2>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left">
-              <thead className="text-xs uppercase text-slate-400 border-b border-slate-800">
-                <tr>
-                  <th className="py-2 pr-4">Time</th>
-                  <th className="py-2 pr-4">Action</th>
-                  <th className="py-2 pr-4">Capacity</th>
-                  <th className="py-2">Reason</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-800">
-                {scalingEvents.map((event, index) => (
-                  <tr key={index}>
-                    <td className="py-3 pr-4 text-slate-300">
-                      {new Date(event.time).toLocaleTimeString()}
-                    </td>
-                    <td className="py-3 pr-4">
-                      <span
-                        className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                          event.action === "SCALE_OUT"
-                            ? "bg-blue-500/15 text-blue-400"
-                            : "bg-amber-500/15 text-amber-400"
-                        }`}
-                      >
-                        {event.action}
-                      </span>
-                    </td>
-                    <td className="py-3 pr-4 text-slate-300">
-                      {event.instancesBefore} → {event.instancesAfter}
-                    </td>
-                    <td className="py-3 text-slate-400">{event.reason}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        {/* Phase 2 Roadmap */}
+        <PhaseTwoRoadmap />
       </div>
-    </div>
-  );
-}
-
-function StatCard({ icon, label, value, sub }) {
-  return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-2">
-      <div className="flex items-center justify-between">
-        <span className="text-sm text-slate-400">{label}</span>
-        {icon}
-      </div>
-      <p className="text-2xl font-bold">{value}</p>
-      <p className="text-xs text-slate-500">{sub}</p>
-    </div>
-  );
-}
-
-function ChartCard({ title, children }) {
-  return (
-    <div className="bg-slate-900 border border-slate-800 rounded-xl p-5">
-      <h2 className="text-lg font-semibold mb-4">{title}</h2>
-      {children}
     </div>
   );
 }
