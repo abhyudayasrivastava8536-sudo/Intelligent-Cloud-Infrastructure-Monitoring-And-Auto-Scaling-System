@@ -3,6 +3,7 @@ require("dotenv").config();
 const cors = require("cors");
 const express = require("express");
 const awsData = require("./aws-data");
+const { connectDB } = require("./db");
 const mockData = require("./mock-data");
 
 const app = express();
@@ -35,14 +36,14 @@ function endpoint(path, liveHandler, mockHandler) {
     `/api/${path}`,
     asyncRoute(async (_request, response) => {
       if (useMock) {
-        response.json(mockHandler());
+        response.json(await mockHandler());
         return;
       }
 
       try {
         response.json(await liveHandler());
       } catch (error) {
-        response.json(handleAwsFailure(path, error, mockHandler));
+        response.json(await handleAwsFailure(path, error, mockHandler));
       }
     }),
   );
@@ -77,8 +78,10 @@ app.use((error, _request, response, _next) => {
 });
 
 if (require.main === module) {
-  app.listen(port, () => {
-    console.log(`Monitoring API listening on http://localhost:${port}`);
+  connectDB().then(() => {
+    app.listen(port, () => {
+      console.log(`Monitoring API listening on http://localhost:${port}`);
+    });
   });
 }
 
