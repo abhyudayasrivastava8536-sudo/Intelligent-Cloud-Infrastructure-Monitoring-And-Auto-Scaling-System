@@ -1,3 +1,6 @@
+const { isDbConnected } = require("./db");
+const ScalingEvent = require("./models/ScalingEvent");
+
 const AZS = ["ap-south-1a", "ap-south-1b", "ap-south-1c"];
 
 const state = {
@@ -57,9 +60,29 @@ function timeLabel(date = new Date()) {
 // Seed initial 6 data points
 for (let i = 5; i >= 0; i--) {
   const label = timeLabel(new Date(Date.now() - i * 5000));
-  state.cpuHistory.push({ time: label, value: Number((28 + Math.random() * 10).toFixed(1)) });
-  state.memoryHistory.push({ time: label, value: Number((42 + Math.random() * 8).toFixed(1)) });
-  state.requestHistory.push({ time: label, value: Math.round(180 + Math.random() * 70) });
+  state.cpuHistory.push({
+    time: label,
+    value: Number((28 + Math.random() * 10).toFixed(1)),
+  });
+  state.memoryHistory.push({
+    time: label,
+    value: Number((42 + Math.random() * 8).toFixed(1)),
+  });
+  state.requestHistory.push({
+    time: label,
+    value: Math.round(180 + Math.random() * 70),
+  });
+}
+
+function recordScalingEvent(event) {
+  state.scalingEvents.unshift(event);
+  state.scalingEvents = state.scalingEvents.slice(0, 15);
+
+  if (isDbConnected()) {
+    ScalingEvent.create(event).catch((err) =>
+      console.error("Failed to persist scaling event:", err.message),
+    );
+  }
 }
 
 function tickSimulation() {
@@ -69,11 +92,21 @@ function tickSimulation() {
 
   // Move current CPU smoothly toward target
   const delta = (targetCpu - state.currentCpu) * 0.45 + (Math.random() * 6 - 3);
-  state.currentCpu = Number(Math.min(99, Math.max(8, state.currentCpu + delta)).toFixed(1));
+  state.currentCpu = Number(
+    Math.min(99, Math.max(8, state.currentCpu + delta)).toFixed(1),
+  );
 
   const targetMem = state.highTraffic ? 78 : 44;
   state.currentMemory = Number(
-    Math.min(95, Math.max(20, state.currentMemory + (targetMem - state.currentMemory) * 0.35 + (Math.random() * 4 - 2))).toFixed(1),
+    Math.min(
+      95,
+      Math.max(
+        20,
+        state.currentMemory +
+          (targetMem - state.currentMemory) * 0.35 +
+          (Math.random() * 4 - 2),
+      ),
+    ).toFixed(1),
   );
 
   const reqs = state.highTraffic
@@ -86,14 +119,24 @@ function tickSimulation() {
   );
 
   const label = timeLabel();
-  state.cpuHistory = [...state.cpuHistory.slice(-11), { time: label, value: state.currentCpu }];
-  state.memoryHistory = [...state.memoryHistory.slice(-11), { time: label, value: state.currentMemory }];
-  state.requestHistory = [...state.requestHistory.slice(-11), { time: label, value: reqs }];
+  state.cpuHistory = [
+    ...state.cpuHistory.slice(-11),
+    { time: label, value: state.currentCpu },
+  ];
+  state.memoryHistory = [
+    ...state.memoryHistory.slice(-11),
+    { time: label, value: state.currentMemory },
+  ];
+  state.requestHistory = [
+    ...state.requestHistory.slice(-11),
+    { time: label, value: reqs },
+  ];
 
   // Evaluate Alarms
   const nowIso = new Date().toISOString();
   state.alerts[0].threshold = `> ${state.rules.scaleOutCpu}%`;
-  state.alerts[0].state = state.currentCpu > state.rules.scaleOutCpu ? "ALARM" : "OK";
+  state.alerts[0].state =
+    state.currentCpu > state.rules.scaleOutCpu ? "ALARM" : "OK";
   state.alerts[0].updatedAt = nowIso;
 
   state.alerts[1].state = state.currentMemory > 80 ? "ALARM" : "OK";
@@ -112,28 +155,26 @@ function tickSimulation() {
       status: "healthy",
       az: AZS[(num - 1) % AZS.length],
     });
-    state.scalingEvents.unshift({
+    recordScalingEvent({
       time: nowIso,
       action: "SCALE_OUT",
       reason: `CPUUtilization (${state.currentCpu}%) > ${state.rules.scaleOutCpu}%`,
       instancesBefore: before,
       instancesAfter: state.instances.length,
     });
-    state.scalingEvents = state.scalingEvents.slice(0, 15);
   } else if (
     state.currentCpu < state.rules.scaleInCpu &&
     state.instances.length > state.rules.minInstances
   ) {
     const before = state.instances.length;
     state.instances.pop();
-    state.scalingEvents.unshift({
+    recordScalingEvent({
       time: nowIso,
       action: "SCALE_IN",
       reason: `CPUUtilization (${state.currentCpu}%) < ${state.rules.scaleInCpu}%`,
       instancesBefore: before,
       instancesAfter: state.instances.length,
     });
-    state.scalingEvents = state.scalingEvents.slice(0, 15);
   }
 }
 
@@ -141,10 +182,17 @@ function getCostSummary() {
   const hourlyRatePerInstance = 0.0116; // t3.micro approximate USD/hr
   const activeCount = state.instances.length;
   const maxCount = state.rules.maxInstances;
-  const currentMonthly = Number((activeCount * hourlyRatePerInstance * 730).toFixed(2));
-  const peakMonthly = Number((maxCount * hourlyRatePerInstance * 730).toFixed(2));
-  const savedMonthly = Number(Math.max(0, peakMonthly - currentMonthly).toFixed(2));
-  const savingsPercent = peakMonthly > 0 ? Math.round((savedMonthly / peakMonthly) * 100) : 0;
+  const currentMonthly = Number(
+    (activeCount * hourlyRatePerInstance * 730).toFixed(2),
+  );
+  const peakMonthly = Number(
+    (maxCount * hourlyRatePerInstance * 730).toFixed(2),
+  );
+  const savedMonthly = Number(
+    Math.max(0, peakMonthly - currentMonthly).toFixed(2),
+  );
+  const savingsPercent =
+    peakMonthly > 0 ? Math.round((savedMonthly / peakMonthly) * 100) : 0;
 
   return { currentMonthly, peakMonthly, savedMonthly, savingsPercent };
 }
@@ -172,14 +220,32 @@ module.exports = {
       requests: state.requestHistory,
     };
   },
-  getScalingEvents: () => state.scalingEvents,
+  getScalingEvents: async () => {
+    if (isDbConnected()) {
+      const docs = await ScalingEvent.find().sort({ time: -1 }).limit(15).lean();
+      if (docs.length > 0) return docs;
+    }
+    return state.scalingEvents;
+  },
   getRules: () => state.rules,
   updateRules: (newRules) => {
     state.rules = {
-      scaleOutCpu: Math.min(95, Math.max(40, Number(newRules.scaleOutCpu) || state.rules.scaleOutCpu)),
-      scaleInCpu: Math.min(60, Math.max(10, Number(newRules.scaleInCpu) || state.rules.scaleInCpu)),
-      minInstances: Math.min(4, Math.max(1, Number(newRules.minInstances) || state.rules.minInstances)),
-      maxInstances: Math.min(10, Math.max(2, Number(newRules.maxInstances) || state.rules.maxInstances)),
+      scaleOutCpu: Math.min(
+        95,
+        Math.max(40, Number(newRules.scaleOutCpu) || state.rules.scaleOutCpu),
+      ),
+      scaleInCpu: Math.min(
+        60,
+        Math.max(10, Number(newRules.scaleInCpu) || state.rules.scaleInCpu),
+      ),
+      minInstances: Math.min(
+        4,
+        Math.max(1, Number(newRules.minInstances) || state.rules.minInstances),
+      ),
+      maxInstances: Math.min(
+        10,
+        Math.max(2, Number(newRules.maxInstances) || state.rules.maxInstances),
+      ),
     };
     return state.rules;
   },
