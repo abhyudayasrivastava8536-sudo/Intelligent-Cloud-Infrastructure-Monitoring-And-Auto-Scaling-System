@@ -18,29 +18,61 @@ Final Year Major Project — Cloud infrastructure monitoring, load balancing, an
 | `monitoring/` | Member 4 — CloudWatch metric specs, IAM read-only policy, and alarm configs |
 | `testing/` | Member 5 — Load testing scripts, experiment reports, and documentation |
 
-## Quick Start (Local Development)
-1. Pull the latest `main` branch:
+## Run Frontend & Backend on One Laptop (Exact Commands)
+
+Prerequisites: **Node.js (LTS)** and **npm** installed.
+
+1. **Pull the latest `main` branch:**
    ```bash
    git pull origin main
    ```
-2. Configure environment variables:
-   ```bash
-   cp backend/.env.example backend/.env
-   ```
-   Set `USE_MOCK=true` for offline UI/API development, or `USE_MOCK=false` with valid AWS credentials for live CloudWatch metrics.
-3. Start the Backend API:
+
+2. **Create `backend/.env` from the example template (run once from the repository root):**
+   - **Windows PowerShell:**
+     ```powershell
+     Copy-Item backend\.env.example backend\.env
+     ```
+   - **macOS / Linux / Git Bash:**
+     ```bash
+     cp backend/.env.example backend/.env
+     ```
+   `backend/.env` defaults to `PORT=5000`, `FRONTEND_URL=http://localhost:5173`, and `USE_MOCK=true` for offline development without AWS credentials. (Set `USE_MOCK=false` with valid read-only AWS credentials only during live AWS sessions.)
+
+3. **Terminal 1 — Start the Backend API (`http://localhost:5000`):**
    ```bash
    cd backend
    npm install
+   npm test
    npm start
    ```
-4. Start the Frontend Dashboard (in a second terminal):
+   Verify it is running by opening `http://localhost:5000/api/health` (returns `{"status":"ok","mode":"mock"}`).
+
+4. **Terminal 2 — Start the Frontend Dashboard (`http://localhost:5173`):**
+   Open a second terminal at the repository root and run:
    ```bash
    cd frontend
    npm install
    npm run dev
    ```
-5. Open `http://localhost:5173`.
+   Open `http://localhost:5173` in your browser. (Optionally set `VITE_API_URL=http://localhost:5000` in `frontend/.env` if running the backend on a different host/port.)
+
+5. **Optional Terminal 3 — Local Sample Target App & Load Testing (`testing/`):**
+   To run the baseline load test locally against the sample target app:
+   ```bash
+   cd infra/sample-app
+   npm start
+   ```
+   Then, in another terminal at the repository root:
+   - **Windows PowerShell:**
+     ```powershell
+     .\testing\run-baseline-test.ps1 -TargetUrl http://localhost:3000
+     ```
+   - **macOS / Linux / Git Bash:**
+     ```bash
+     chmod +x testing/run-baseline-test.sh
+     ./testing/run-baseline-test.sh http://localhost:3000
+     ```
+   See `testing/integration-checklist.md` for full integration/AWS cleanup steps and `testing/presentation-outline.md` for the 8-slide team presentation plan.
 
 ## Adding Collaborators
 1. Go to repository **Settings** $\rightarrow$ **Collaborators**.
