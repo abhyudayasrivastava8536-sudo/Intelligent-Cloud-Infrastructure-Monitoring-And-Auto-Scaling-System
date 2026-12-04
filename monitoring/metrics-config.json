@@ -2,17 +2,19 @@
   "ec2": {
     "namespace": "AWS/EC2",
     "metrics": ["CPUUtilization", "NetworkIn", "NetworkOut"],
+    "dimensions": ["InstanceId"],
     "periodSeconds": 300,
     "stat": "Average"
   },
   "alb": {
     "namespace": "AWS/ApplicationELB",
     "metrics": [
-      { "name": "RequestCount", "stat": "Sum" },
-      { "name": "TargetResponseTime", "stat": "Average" },
-      { "name": "HealthyHostCount", "stat": "Minimum" },
-      { "name": "UnHealthyHostCount", "stat": "Maximum" }
+      { "name": "RequestCount", "stat": "Sum", "dimensions": ["LoadBalancer"] },
+      { "name": "TargetResponseTime", "stat": "Average", "dimensions": ["LoadBalancer"] },
+      { "name": "HealthyHostCount", "stat": "Minimum", "dimensions": ["TargetGroup", "LoadBalancer"] },
+      { "name": "UnHealthyHostCount", "stat": "Maximum", "dimensions": ["TargetGroup", "LoadBalancer"] }
     ],
+    "dimensions": ["LoadBalancer", "TargetGroup"],
     "periodSeconds": 60
   },
   "alarms": {
