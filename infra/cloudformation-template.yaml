@@ -1,0 +1,181 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Intelligent Cloud Infrastructure Monitoring and Auto-Scaling System
+  (ALB + Target Group + Auto Scaling Group + EC2 Target App + Read-Only IAM Policy).
+  Deploy only during presentation/testing and delete stack immediately after to avoid AWS charges.
+
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+    Description: Default VPC ID
+  SubnetIds:
+    Type: List<AWS::EC2::Subnet::Id>
+    Description: Select at least 2 public subnets in the Default VPC
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues: [t2.micro, t3.micro]
+    Description: Free-tier eligible EC2 instance type
+  LatestAmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.1-x86_64
+    Description: Latest Amazon Linux 2023 AMI
+
+Resources:
+  AlbSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow public HTTP traffic on port 80 to ALB
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  Ec2SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow port 3000 from ALB only
+      VpcId: !Ref VpcId
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 3000
+          ToPort: 3000
+          SourceSecurityGroupId: !Ref AlbSecurityGroup
+
+  TargetGroup:
+    Type: AWS::EC2::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: cloud-monitor-tg
+      Port: 3000
+      Protocol: HTTP
+      VpcId: !Ref VpcId
+      TargetType: instance
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 15
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+
+  ApplicationLoadBalancer:
+    Type: AWS::EC2::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: cloud-monitor-alb
+      Scheme: internet-facing
+      Type: application
+      Subnets: !Ref SubnetIds
+      SecurityGroups:
+        - !Ref AlbSecurityGroup
+
+  HttpListener:
+    Type: AWS::EC2::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ApplicationLoadBalancer
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref TargetGroup
+
+  TargetLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: cloud-monitor-ec2-lt
+      LaunchTemplateData:
+        ImageId: !Ref LatestAmiId
+        InstanceType: !Ref InstanceType
+        Monitoring:
+          Enabled: false
+        SecurityGroupIds:
+          - !Ref Ec2SecurityGroup
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            set -euo pipefail
+            dnf install -y nodejs
+            mkdir -p /opt/ec2-target-app
+            cat <<'EOF' > /opt/ec2-target-app/server.js
+            const http = require("http");
+            const os = require("os");
+            const PORT = 3000;
+            const SERVER_NAME = os.hostname();
+            let healthy = true;
+            const server = http.createServer((req, res) => {
+              if (req.url === "/health") {
+                res.writeHead(healthy ? 200 : 503, { "Content-Type": "application/json" });
+                return res.end(JSON.stringify({ status: healthy ? "healthy" : "unhealthy", server: SERVER_NAME, uptime: Number(process.uptime().toFixed(2)) }));
+              }
+              if (req.url === "/toggle-health") {
+                healthy = !healthy;
+                res.writeHead(200, { "Content-Type": "application/json" });
+                return res.end(JSON.stringify({ server: SERVER_NAME, healthy }));
+              }
+              if (req.url === "/work") {
+                const end = Date.now() + 80;
+                while (Date.now() < end) { Math.sqrt(Math.random() * 999999); }
+                res.writeHead(200, { "Content-Type": "application/json" });
+                return res.end(JSON.stringify({ ok: true, server: SERVER_NAME }));
+              }
+              res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+              res.end(`<h1>Response from ${SERVER_NAME}</h1><p>Running behind AWS ALB</p><p><a href="/health">/health</a> | <a href="/work">/work</a></p>`);
+            });
+            server.listen(PORT);
+            EOF
+            cat <<'EOF' > /etc/systemd/system/ec2-target-app.service
+            [Unit]
+            Description=EC2 Target App Behind AWS ALB
+            After=network.target
+            [Service]
+            Type=simple
+            ExecStart=/usr/bin/node /opt/ec2-target-app/server.js
+            Restart=always
+            [Install]
+            WantedBy=multi-user.target
+            EOF
+            systemctl daemon-reload
+            systemctl enable --now ec2-target-app
+
+  WebAutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: cloud-monitor-asg
+      VPCZoneIdentifier: !Ref SubnetIds
+      LaunchTemplate:
+        LaunchTemplateId: !Ref TargetLaunchTemplate
+        Version: !GetAtt TargetLaunchTemplate.LatestVersionNumber
+      MinSize: "2"
+      DesiredCapacity: "2"
+      MaxSize: "4"
+      TargetGroupARNs:
+        - !Ref TargetGroup
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 120
+      Tags:
+        - Key: Name
+          Value: cloud-monitor-server
+          PropagateAtLaunch: true
+
+  CpuTargetTrackingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref WebAutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      EstimatedInstanceWarmup: 120
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 60.0
+
+Outputs:
+  AlbUrl:
+    Description: Open in browser to test round-robin EC2 routing
+    Value: !Sub "http://${ApplicationLoadBalancer.DNSName}"
+  AlbDimension:
+    Description: Paste into backend/.env as ALB_DIMENSION
+    Value: !GetAtt ApplicationLoadBalancer.LoadBalancerFullName
+  TargetGroupArn:
+    Description: Paste into backend/.env as TARGET_GROUP_ARN
+    Value: !Ref TargetGroup
+  AutoScalingGroupName:
+    Description: Paste into backend/.env as AUTO_SCALING_GROUP_NAME
+    Value: !Ref WebAutoScalingGroup
